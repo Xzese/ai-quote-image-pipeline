@@ -48,9 +48,13 @@ python -m pip install --no-deps --no-build-isolation -e .
 ```
 
 `requirements-lock.txt` pins and hashes the complete root, development, and
-optional upload dependency set for reproducible Python 3.11+ installs. This
-project uses Python's standard-library `smtplib`; no separate SMTP package is
-required.
+upload dependency set for reproducible Python 3.11+ installs. The pipeline
+declares all runtime dependencies for its bundled publisher, including Pillow
+and boto3, in the root `requirements.txt`. The publisher checkout maintains its
+own requirements and lockfile for standalone installations. When updating the
+submodule, check its runtime dependencies against the pipeline manifest.
+
+This project uses Python's standard-library `smtplib` for SMTP.
 
 The second install command registers the local project in editable mode using
 the build tools already pinned in the lockfile. Run it once after cloning or
@@ -62,9 +66,9 @@ repository root, including when a command starts from another directory.
 After intentionally changing a requirements file, regenerate the lock:
 
 ```bash
-python -m piptools compile --allow-unsafe --generate-hashes \
+python -m piptools compile --allow-unsafe --generate-hashes --no-emit-index-url \
   --output-file=requirements-lock.txt --strip-extras \
-  requirements-dev.txt requirements.txt upload_photo/requirements.txt
+  requirements-dev.txt requirements.txt
 ```
 
 ## Repository layout
