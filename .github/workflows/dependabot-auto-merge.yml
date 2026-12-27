@@ -1,0 +1,41 @@
+name: Dependabot auto-merge
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Never check out or run code from a pull request in this privileged job.
+      - name: Verify the author and merge only the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          prs=$(gh api --method GET "repos/$GH_REPO/pulls" \
+            -f state=open -f base=main -f head="${GITHUB_REPOSITORY_OWNER}:$HEAD_BRANCH")
+          number=$(jq -r --arg sha "$HEAD_SHA" --arg repo "$GH_REPO" '
+            .[] | select(.user.login == "dependabot[bot]" and .draft == false
+              and .head.repo.full_name == $repo and .head.sha == $sha)
+            | .number' <<< "$prs")
+          if [[ ! "$number" =~ ^[0-9]+$ ]]; then
+            echo "No matching open Dependabot PR for this CI run."
+            exit 0
+          fi
+          gh pr merge "$number" --auto --squash --match-head-commit "$HEAD_SHA"
