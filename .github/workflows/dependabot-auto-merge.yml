@@ -39,3 +39,29 @@ jobs:
             exit 0
           fi
           gh pr merge "$number" --auto --squash --match-head-commit "$HEAD_SHA"
+
+  refresh:
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      ((github.event.workflow_run.event == 'pull_request' &&
+        startsWith(github.event.workflow_run.head_branch, 'dependabot/') &&
+        github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1) ||
+       (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: dependabot-refresh
+    permissions:
+      # GitHub requires contents write for update-branch with an installation token.
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - run: python3 -I .github/scripts/refresh_dependabot.py
+        env:
+          GH_TOKEN: ${{ github.token }}
