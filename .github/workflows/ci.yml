@@ -4,18 +4,23 @@ on:
   push:
     branches: [ "main" ]
   pull_request:
+  schedule:
+    - cron: "37 6 * * *"
 
 permissions:
   contents: read
 
 jobs:
   test:
+    outputs:
+      repairable: ${{ steps.install.outcome == 'failure' || steps.audit.outcome == 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code and submodules
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -23,56 +28,60 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install --require-hashes -r requirements-lock.txt
-          python -m pip install --no-deps --no-build-isolation -e .
-
-      - name: Compile all python files
-        run: python -m compileall -q src tests
-
-      - name: Ruff format check
-        run: ruff format --check --exclude upload_photo .
-
-      - name: Ruff lint check
-        run: ruff check --exclude upload_photo .
-
-      - name: Run pipeline tests (services mocked by defaults/env)
-        env:
-          COMFYUI_URL: "http://127.0.0.1:1"
-          LM_STUDIO_BASE_URL: "http://127.0.0.1:1/v1"
-          LM_STUDIO_API_KEY: "ci-test-key"
-          LM_STUDIO_MODEL: "qwen/qwen3.5-9b"
-          LM_STUDIO_PRESET: "@local:no-thinking"
-          LM_STUDIO_PARALLEL_WORKERS: "1"
-          QUOTES_FILE_PATH: "/tmp/quotes.json"
-        # Limit collection to this project's tests. The dependency has its own
-        # module root, so run its tests in a separate Python process below.
-        run: python -m pytest -q tests
-
-      - name: Run publishing submodule tests
-        working-directory: upload_photo
-        # Its standalone upload_photo module shares a name with the parent's
-        # vendored package, so installation tests need an isolated environment.
-        run: |
-          python -m venv "$RUNNER_TEMP/instagram-publisher-tests"
-          test_python="$RUNNER_TEMP/instagram-publisher-tests/bin/python"
-          "$test_python" -m pip install --require-hashes -r requirements-lock.txt
-          "$test_python" -m pip install --no-deps --no-build-isolation -e .
-          "$test_python" -m pytest -q tests
-
-      - name: Run deterministic offline demo
-        run: python -m quote_image_generator.pipeline --offline --output output/demo
-
+        id: install
+        run: bash .github/scripts/install.sh
+      - uses: ./.github/actions/verify
       - name: Dependency vulnerability checks
+        id: audit
+        run: bash .github/scripts/audit.sh
+
+  repair:
+    needs: test
+    if: >-
+      failure() && needs.test.result == 'failure' && !github.event.repository.private &&
+      needs.test.outputs.repairable == 'true' && github.run_attempt == 1 &&
+      (github.event_name == 'schedule' || github.event_name == 'push' ||
+       (github.event.pull_request.user.login == 'dependabot[bot]' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.base_ref == 'main' && !github.event.pull_request.draft))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout code and submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Generate a candidate from the audit and direct pins
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.sha }}
         run: |
-          # Pillow 13.0.0 has no published fix. Neither project calls ImageMath.
-          # https://github.com/advisories/GHSA-rr9w-vmjp-9cg9
-          audit_args=()
-          if [[ $(date -u +%F) < 2027-01-10 ]] &&
-             grep -q '^pillow==13\.0\.0 ' requirements-lock.txt &&
-             [[ $(python -c 'from importlib.metadata import version; print(version("Pillow"))') == 13.0.0 ]]; then
-            audit_args+=(--ignore-vuln CVE-2026-137940)
+          python -m venv "$RUNNER_TEMP/resolver"
+          source "$RUNNER_TEMP/resolver/bin/activate"
+          git show "$BASE:requirements-lock.txt" > "$RUNNER_TEMP/trusted-lock.txt"
+          python -m pip install --require-hashes -r "$RUNNER_TEMP/trusted-lock.txt"
+          bash .github/scripts/audit.sh "$RUNNER_TEMP/audit.json"
+          python .github/scripts/repair_lock.py "$RUNNER_TEMP/audit.json"
+          git diff --exit-code -- . ':!requirements*.txt' ':!pyproject.toml'
+          git diff -- requirements.txt requirements-dev.txt requirements-lock.txt pyproject.toml > "$RUNNER_TEMP/repair.patch"
+          if [[ ! -s "$RUNNER_TEMP/repair.patch" ]]; then
+            echo "No dependency change available. Inspect the original failure."
+            exit 1
           fi
-          pip-audit -r requirements-lock.txt "${audit_args[@]}"
-          pip-audit "${audit_args[@]}"
+      - name: Install the candidate independently of the resolver
+        run: bash .github/scripts/install.sh
+      - uses: ./.github/actions/verify
+      - run: bash .github/scripts/audit.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-repair-${{ github.sha }}
+          path: ${{ runner.temp }}/repair.patch
+          if-no-files-found: error
+          retention-days: 7
