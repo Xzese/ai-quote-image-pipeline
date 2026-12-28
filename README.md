@@ -187,7 +187,10 @@ RECIPIENT_EMAIL=
 
 Posting credentials are optional unless you request publishing. Publication is
 attempted once; an unconfirmed outcome is stored durably and requires operator
-reconciliation. Optional SMTP settings send a redacted notification. See the
+reconciliation. With SMTP configured, a failed preflight sends one notification
+until the problem changes or preflight succeeds. The first eligible posting run
+in the final 24 hours before token expiry sends one reminder per expiry date.
+Failed email deliveries can retry on the next run. See the
 [workflow contracts and recovery guide](docs/workflow.md).
 
 The first publish-only run automatically imports existing `1024x1024` JPEGs

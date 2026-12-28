@@ -1,6 +1,8 @@
 """Durable single-attempt publishing with explicit outcomes and no replay."""
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from contextlib import suppress
 import os
 from pathlib import Path
 
@@ -19,6 +21,26 @@ class PublishingSummary:
     @property
     def exit_code(self):
         return 0 if self.status in {"published", "skipped"} else 1
+
+
+def _warn_expiring(store, alert):
+    raw = os.getenv("ACCESS_TOKEN_EXPIRY")
+    if not raw:
+        return
+    # The provider normalizes its timestamp to local wall time.
+    expiry = datetime.fromisoformat(raw).astimezone(timezone.utc)
+    remaining = expiry - datetime.now(timezone.utc)
+    if not timedelta(0) < remaining <= timedelta(days=1):
+        return
+    stamp = expiry.isoformat()
+    if store.data.get("expiry_warning") == stamp:
+        return
+    if alert(
+        "[Instagram AI Image] Token expires within 24 hours",
+        f"Refresh the Facebook token before {expiry:%Y-%m-%d %H:%M UTC} to keep Instagram posts running.",
+    ):
+        # The publication checkpoint immediately below saves this receipt.
+        store.data["expiry_warning"] = stamp
 
 
 def publish_one(records, image_dir, *, path_for, choose, post, prepare, alert, store):
@@ -87,8 +109,27 @@ def publish_one(records, image_dir, *, path_for, choose, post, prepare, alert, s
         prepare()
         if file_digest(path) != sha:
             raise ValueError("Artefact changed before publication.")
-    except Exception:
+    except Exception as error:
+        from quote_image_generator.facebook_token_provider import (
+            FacebookTokenProviderError,
+        )
+
+        reason = (
+            "Check the Facebook token provider and refresh the token if it has expired."
+            if isinstance(error, FacebookTokenProviderError)
+            else "Check the publishing configuration and the selected image."
+        )
+        with suppress(Exception):
+            if store.data.get("posting_failure") != reason and alert(
+                "[Instagram AI Image] Posting Failed",
+                "No upload was attempted. " + reason,
+            ):
+                store.data["posting_failure"] = reason
+                store.save()
         return PublishingSummary("failed", record["_id"], excluded=excluded)
+    store.data.pop("posting_failure", None)
+    with suppress(Exception):
+        _warn_expiring(store, alert)
     journal = {
         "status": "unknown",
         "quote_id": record["_id"],
