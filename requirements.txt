@@ -1,6 +1,8 @@
-Pillow==12.3.0
+Pillow==13.0.0
 requests==2.33.0
 openai==1.95.1
 python-dotenv==1.2.2
-filelock==3.32.0
+filelock==4.3.0
 urllib3==2.8.0
+# S3 uploads through the vendored publisher.
+boto3==1.40.71
