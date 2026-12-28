@@ -92,15 +92,36 @@ def test_typed_publisher_result_is_supported(tmp_path):
 
 
 def test_token_provider_failure_prevents_publication(tmp_path):
-    post = Mock()
-    result = run(
-        tmp_path,
-        [render(tmp_path)],
-        prepare=Mock(side_effect=RuntimeError()),
-        post=post,
-    )
-    assert result.status == "failed"
+    from quote_image_generator.facebook_token_provider import FacebookTokenProviderError
+
+    post, alert = Mock(), Mock(return_value=True)
+    for _ in range(2):
+        result = run(
+            tmp_path,
+            [render(tmp_path)],
+            prepare=Mock(side_effect=FacebookTokenProviderError("secret")),
+            post=post,
+            alert=alert,
+        )
+        assert result.status == "failed"
     post.assert_not_called()
+    alert.assert_called_once()
+    assert "Facebook token" in alert.call_args.args[1]
+    assert "secret" not in str(alert.call_args)
+
+
+def test_final_day_warning_retries_only_until_accepted(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    alert = Mock(side_effect=[False, True])
+    for i, hours in enumerate((25, 24, 24, 24)):
+        expiry = (now + timedelta(hours=hours)).astimezone().replace(tzinfo=None)
+        monkeypatch.setenv("ACCESS_TOKEN_EXPIRY", expiry.isoformat(" "))
+        result = run(tmp_path, [render(tmp_path, f"q{i}")], alert=alert)
+        assert result.status == "published"
+        assert alert.call_count == min(i, 2)
+    assert "24 hours" in alert.call_args.args[0]
 
 
 def test_notification_failure_does_not_repeat_publication(tmp_path):

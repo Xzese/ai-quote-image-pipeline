@@ -1,4 +1,5 @@
 import re
+from unittest.mock import patch
 import os
 from datetime import datetime, timedelta
 
@@ -48,9 +49,12 @@ _ENV_KEYS = (
 
 
 @pytest.fixture
-def clean_facebook_env(monkeypatch):
-    for name in _ENV_KEYS:
-        monkeypatch.delenv(name, raising=False)
+def clean_facebook_env():
+    # Also undo credentials written directly by the provider during a test.
+    with patch.dict(os.environ):
+        for name in _ENV_KEYS:
+            os.environ.pop(name, None)
+        yield
 
 
 def _iso_like_expiry(minutes_from_now: int, *, microseconds=654321) -> str:
